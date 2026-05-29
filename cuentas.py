@@ -1,9 +1,12 @@
 import json
+import logging
 import os
 import re
 import shutil
 
 from config import BASE_DIR, CLIENT_SECRET_FILE, CUENTAS_FILE, TOKENS_DIR
+
+logger = logging.getLogger(__name__)
 
 LEGACY_CREDS_FILE = os.path.join(BASE_DIR, "gmail_token.json")
 ID_CUENTA_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -114,4 +117,4 @@ def sincronizar_emails():
             if email:
                 actualizar_email(cuenta["id"], email)
         except Exception:
-            pass
+            logger.debug("No se pudo sincronizar email de %s", cuenta["id"], exc_info=True)

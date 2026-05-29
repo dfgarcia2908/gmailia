@@ -10,9 +10,6 @@ CLIENT_SECRET_FILE = os.path.join(BASE_DIR, "client_secret.json")
 CUENTAS_FILE = os.path.join(BASE_DIR, "cuentas.json")
 TOKENS_DIR = os.path.join(BASE_DIR, "tokens")
 
-# Compatibilidad con instalación antigua (un solo token en la raíz)
-CREDS_FILE = os.path.join(BASE_DIR, "gmail_token.json")
-
 OLLAMA_URL = "http://localhost:11434/api/generate"
 OLLAMA_MODEL = "phi3:mini"
 
