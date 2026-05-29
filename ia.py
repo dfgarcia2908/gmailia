@@ -1,8 +1,12 @@
 import re
+import time
+import logging
 
 import requests
 
 from config import CLASIFICACIONES, OLLAMA_MODEL, OLLAMA_URL
+
+logger = logging.getLogger(__name__)
 
 PROMPT_CLASIFICACION = """Eres un clasificador inteligente de correos.
 
@@ -47,28 +51,41 @@ Correo:
 {texto}
 """
 
+MAX_REINTENTOS = 3
+PAUSA_REINTENTO_SEG = 5
+
 
 def llamar_ollama(prompt, num_predict=10, temperature=0, timeout=120):
-    response = requests.post(
-        OLLAMA_URL,
-        json={
-            "model": OLLAMA_MODEL,
-            "prompt": prompt,
-            "stream": False,
-            "options": {
-                "temperature": temperature,
-                "num_predict": num_predict,
-            },
-        },
-        timeout=timeout,
-    )
-    response.raise_for_status()
+    for intento in range(1, MAX_REINTENTOS + 1):
+        try:
+            response = requests.post(
+                OLLAMA_URL,
+                json={
+                    "model": OLLAMA_MODEL,
+                    "prompt": prompt,
+                    "stream": False,
+                    "options": {
+                        "temperature": temperature,
+                        "num_predict": num_predict,
+                    },
+                },
+                timeout=timeout,
+            )
+            response.raise_for_status()
 
-    data = response.json()
-    if "response" not in data:
-        raise ValueError(f"Respuesta inesperada de Ollama: {data}")
+            data = response.json()
+            if "response" not in data:
+                raise ValueError(f"Respuesta inesperada de Ollama: {data}")
 
-    return data["response"].strip()
+            return data["response"].strip()
+        except Exception:
+            if intento == MAX_REINTENTOS:
+                raise
+            logger.warning(
+                "Ollama intento %d/%d fallido, reintentando en %ds...",
+                intento, MAX_REINTENTOS, PAUSA_REINTENTO_SEG,
+            )
+            time.sleep(PAUSA_REINTENTO_SEG)
 
 
 def parse_clasificacion(texto):
@@ -99,4 +116,4 @@ def generar_respuesta(contenido):
 Correo:
 {contenido}
 """
-    return llamar_ollama(prompt, num_predict=200, temperature=0.3)
+    return llamar_ollama(prompt, num_predict=500, temperature=0.3)

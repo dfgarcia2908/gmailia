@@ -9,8 +9,12 @@ from cuentas import listar_cuentas, migrar_cuentas, sincronizar_emails
 from gmail_utils import obtener_correos_no_leidos
 from ia import generar_respuesta
 
-migrar_cuentas()
-sincronizar_emails()
+@st.cache_resource
+def _inicializar():
+    migrar_cuentas()
+    sincronizar_emails()
+
+_inicializar()
 
 
 class _HTMLTextExtractor(HTMLParser):
@@ -158,7 +162,7 @@ if st.session_state.respuesta_ia:
 
     if st.button("📨 Enviar respuesta"):
         try:
-            correo.reply(sender="me", msg_html=respuesta_editada)
+            correo.reply(sender="me", msg_plain=respuesta_editada)
             st.success("Respuesta enviada")
             st.session_state.respuesta_ia = ""
         except Exception as e:

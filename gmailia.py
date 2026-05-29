@@ -28,30 +28,18 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-migrar_cuentas()
-sincronizar_emails()
-asegurar_carpetas()
-
-print("GMAIL IA INICIADO")
-for cuenta in listar_cuentas(solo_activas=True):
-    etiqueta = cuenta.get("nombre") or cuenta["id"]
-    email = cuenta.get("email") or ""
-    print(f"  - {etiqueta}" + (f" ({email})" if email else ""))
-logger.info("Gmail IA iniciado")
+_REGLAS_CARPETA = [
+    (re.compile(r"\btutela\b", re.IGNORECASE), "tutelas"),
+    (re.compile(r"\bdesacato\b", re.IGNORECASE), "desacatos"),
+    (re.compile(r"\beps\b", re.IGNORECASE), "eps"),
+    (re.compile(r"\bjuzgado\b", re.IGNORECASE), "juzgados"),
+]
 
 
 def carpeta_por_asunto(asunto, carpetas):
-    asunto = asunto.lower()
-
-    if "tutela" in asunto:
-        return carpetas["tutelas"]
-    if "desacato" in asunto:
-        return carpetas["desacatos"]
-    if "eps" in asunto:
-        return carpetas["eps"]
-    if "juzgado" in asunto:
-        return carpetas["juzgados"]
-
+    for patron, tipo in _REGLAS_CARPETA:
+        if patron.search(asunto):
+            return carpetas[tipo]
     return carpetas["otros"]
 
 
@@ -114,11 +102,14 @@ Asunto: {message.subject}
     message.mark_as_read()
 
 
-def procesar_cuenta(cuenta):
+def procesar_cuenta(cuenta, gmail_cache):
     cuenta_id = cuenta["id"]
     etiqueta = cuenta.get("nombre") or cuenta_id
     carpetas = carpetas_cuenta(cuenta_id)
-    gmail = get_gmail(cuenta_id)
+
+    if cuenta_id not in gmail_cache:
+        gmail_cache[cuenta_id] = get_gmail(cuenta_id)
+    gmail = gmail_cache[cuenta_id]
 
     messages = obtener_correos_no_leidos(
         gmail,
@@ -134,53 +125,70 @@ def procesar_cuenta(cuenta):
             logger.exception("Error procesando %s en %s", message.id, cuenta_id)
 
 
-pausa_cuota = INTERVALO_RATE_LIMIT_SEG
+def main():
+    migrar_cuentas()
+    sincronizar_emails()
+    asegurar_carpetas()
 
-while True:
-    try:
-        cuentas = listar_cuentas(solo_activas=True)
-        if not cuentas:
-            print("No hay cuentas activas en cuentas.json")
-            time.sleep(INTERVALO_ERROR_SEG)
-            continue
+    print("GMAIL IA INICIADO")
+    for cuenta in listar_cuentas(solo_activas=True):
+        etiqueta = cuenta.get("nombre") or cuenta["id"]
+        email = cuenta.get("email") or ""
+        print(f"  - {etiqueta}" + (f" ({email})" if email else ""))
+    logger.info("Gmail IA iniciado")
 
-        for cuenta in cuentas:
-            try:
-                procesar_cuenta(cuenta)
-            except HttpError as e:
-                if es_limite_cuota(e):
-                    raise
-                print(f"ERROR Gmail [{cuenta['id']}]:", e)
-                logger.exception("HttpError en cuenta %s", cuenta["id"])
+    gmail_cache = {}
+    pausa_cuota = INTERVALO_RATE_LIMIT_SEG
+
+    while True:
+        try:
+            cuentas = listar_cuentas(solo_activas=True)
+            if not cuentas:
+                print("No hay cuentas activas en cuentas.json")
                 time.sleep(INTERVALO_ERROR_SEG)
-            except Exception as e:
-                print(f"ERROR cuenta [{cuenta['id']}]:", e)
-                logger.exception("Error en cuenta %s", cuenta["id"])
+                continue
+
+            for cuenta in cuentas:
+                try:
+                    procesar_cuenta(cuenta, gmail_cache)
+                except HttpError as e:
+                    if es_limite_cuota(e):
+                        raise
+                    print(f"ERROR Gmail [{cuenta['id']}]:", e)
+                    logger.exception("HttpError en cuenta %s", cuenta["id"])
+                    time.sleep(INTERVALO_ERROR_SEG)
+                except Exception as e:
+                    print(f"ERROR cuenta [{cuenta['id']}]:", e)
+                    logger.exception("Error en cuenta %s", cuenta["id"])
+                    time.sleep(INTERVALO_ERROR_SEG)
+
+            pausa_cuota = INTERVALO_RATE_LIMIT_SEG
+            print(f"\nEsperando nuevos correos ({INTERVALO_ESPERA_SEG}s)...")
+            time.sleep(INTERVALO_ESPERA_SEG)
+
+        except HttpError as e:
+            if es_limite_cuota(e):
+                print(
+                    f"\nLímite de Gmail alcanzado. "
+                    f"Esperando {pausa_cuota}s antes de reintentar..."
+                )
+                print(
+                    "Consejo: cierra Streamlit u otras copias de gmailia.py "
+                    "si las tienes abiertas."
+                )
+                logger.warning("Límite de cuota Gmail. Pausa %ss", pausa_cuota)
+                time.sleep(pausa_cuota)
+                pausa_cuota = min(pausa_cuota * 2, INTERVALO_RATE_LIMIT_MAX_SEG)
+            else:
+                print("ERROR Gmail:", e)
+                logger.exception("Error HttpError en bucle principal")
                 time.sleep(INTERVALO_ERROR_SEG)
 
-        pausa_cuota = INTERVALO_RATE_LIMIT_SEG
-        print(f"\nEsperando nuevos correos ({INTERVALO_ESPERA_SEG}s)...")
-        time.sleep(INTERVALO_ESPERA_SEG)
-
-    except HttpError as e:
-        if es_limite_cuota(e):
-            print(
-                f"\nLímite de Gmail alcanzado. "
-                f"Esperando {pausa_cuota}s antes de reintentar..."
-            )
-            print(
-                "Consejo: cierra Streamlit u otras copias de gmailia.py "
-                "si las tienes abiertas."
-            )
-            logger.warning("Límite de cuota Gmail. Pausa %ss", pausa_cuota)
-            time.sleep(pausa_cuota)
-            pausa_cuota = min(pausa_cuota * 2, INTERVALO_RATE_LIMIT_MAX_SEG)
-        else:
-            print("ERROR Gmail:", e)
-            logger.exception("Error HttpError en bucle principal")
+        except Exception as e:
+            print("ERROR:", e)
+            logger.exception("Error en bucle principal")
             time.sleep(INTERVALO_ERROR_SEG)
 
-    except Exception as e:
-        print("ERROR:", e)
-        logger.exception("Error en bucle principal")
-        time.sleep(INTERVALO_ERROR_SEG)
+
+if __name__ == "__main__":
+    main()
