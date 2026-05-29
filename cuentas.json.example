@@ -1,0 +1,16 @@
+{
+  "cuentas": [
+    {
+      "id": "principal",
+      "nombre": "Cuenta principal",
+      "email": "tu@correo.com",
+      "activa": true
+    },
+    {
+      "id": "trabajo",
+      "nombre": "Trabajo",
+      "email": "trabajo@correo.com",
+      "activa": true
+    }
+  ]
+}
