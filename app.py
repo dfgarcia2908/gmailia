@@ -1,326 +1,140 @@
-import re
-
-from html import unescape
-
-from html.parser import HTMLParser
-
-
-
 import streamlit as st
-
-
-
-from config import get_gmail
-
-from cuentas import listar_cuentas, migrar_cuentas, sincronizar_emails
-
-from gmail_utils import obtener_correos_no_leidos
-
-from ia import generar_respuesta
-
-
-
-migrar_cuentas()
-sincronizar_emails()
-
-
-
-
-
-class _HTMLTextExtractor(HTMLParser):
-
-    def __init__(self):
-
-        super().__init__()
-
-        self.parts = []
-
-        self._skip = False
-
-
-
-    def handle_starttag(self, tag, attrs):
-
-        if tag in ("script", "style"):
-
-            self._skip = True
-
-        elif tag == "br":
-
-            self.parts.append("\n")
-
-
-
-    def handle_endtag(self, tag):
-
-        if tag in ("script", "style"):
-
-            self._skip = False
-
-        elif tag in ("p", "div", "tr", "li", "h1", "h2", "h3", "table"):
-
-            self.parts.append("\n")
-
-
-
-    def handle_data(self, data):
-
-        if not self._skip:
-
-            self.parts.append(data)
-
-
-
-
-
-def html_a_texto(html):
-
-    parser = _HTMLTextExtractor()
-
-    parser.feed(html)
-
-    texto = unescape("".join(parser.parts))
-
-    texto = re.sub(r"[ \t]+", " ", texto)
-
-    lineas = [linea.strip() for linea in texto.splitlines()]
-
-    return "\n".join(linea for linea in lineas if linea)
-
-
-
-
-
-def cuerpo_correo(correo):
-
-    if correo.plain:
-
-        return correo.plain.strip()
-
-    if correo.html:
-
-        return html_a_texto(correo.html)
-
-    if correo.snippet:
-
-        return correo.snippet.strip()
-
-    return "(sin contenido)"
-
-
-
-
-
-def etiqueta_correo(correo):
-
-    asunto = (correo.subject or "(sin asunto)").strip()
-
-    remitente = (correo.sender or "desconocido").strip()
-
-    fecha = (correo.date or "").strip()
-
-    return f"{asunto} — {remitente} ({fecha})"
-
-
-
-
-
-def etiqueta_cuenta(cuenta):
-
-    nombre = cuenta.get("nombre") or cuenta["id"]
-
-    email = cuenta.get("email") or ""
-
-    return f"{nombre} ({email})" if email else nombre
-
-
-
-
-
+import re
+from gmail_utils import obtener_correos_no_leidos, enviar_respuesta_texto_plano
+from ia import llamar_ollama
+
+# 1. MEJORA DE ACCESIBILIDAD: Configuración de la página y botones grandes con CSS
+st.set_page_config(page_title="Mi Correo con IA", layout="wide")
+
+st.markdown("""
+    <style>
+    /* Agranda los textos principales de la pantalla */
+    .stApp {
+        font-size: 20px;
+    }
+    /* Hace los botones grandes, llamativos y fáciles de presionar */
+    div.stButton > button:first-child {
+        font-size: 24px !important;
+        height: 60px !important;
+        width: 100% !important;
+        background-color: #0078D4 !important;
+        color: white !important;
+        font-weight: bold !important;
+        border-radius: 10px !important;
+        border: 2px solid #005A9E !important;
+    }
+    /* Cambia el color del botón cuando pasas el ratón por encima */
+    div.stButton > button:first-child:hover {
+        background-color: #005A9E !important;
+        border-color: #004578 !important;
+    }
+    </style>
+""", unsafe_allow_html=True)
+
+st.title("✉️ Mi Asistente de Gmail Gratuito")
+
+# 2. MEJORA DE CUOTA (Rate Limiting): Guardar la conexión en la memoria de Streamlit
 @st.cache_resource
+def iniciar_conexion_gmail():
+    from config import get_gmail
+    return get_gmail("principal")
 
-def gmail_client(cuenta_id: str):
-
-    return get_gmail(cuenta_id)
-
-
-
-
-
-st.set_page_config(page_title="Gmail IA", layout="wide")
-
-st.title("📧 Gmail IA")
-
-
-
-cuentas = listar_cuentas(solo_activas=True)
-
-if not cuentas:
-
-    st.error("No hay cuentas configuradas. Ejecuta **Agregar cuenta.bat**.")
-
+try:
+    gmail = iniciar_conexion_gmail()
+    st.success("✅ Conectado a Gmail correctamente")
+except Exception as e:
+    st.error(f"❌ Error al conectar con Gmail: {e}")
     st.stop()
 
+# 3. MEJORA DE ACCESIBILIDAD: Control deslizable para ajustar el tamaño de la letra
+tamaño_letra = st.slider("Ajustar tamaño de la letra para leer correos:", 16, 32, 22)
 
+st.write("---")
 
-with st.sidebar:
+# Inicializar estado de sesión
+if "correos" not in st.session_state:
+    st.session_state.correos = []
 
-    st.subheader("Cuenta")
-
-    cuenta_id = st.selectbox(
-
-        "Gmail",
-
-        options=[c["id"] for c in cuentas],
-
-        format_func=lambda cid: etiqueta_cuenta(next(c for c in cuentas if c["id"] == cid)),
-
-        label_visibility="collapsed",
-
-    )
-
-    st.caption("Para otra cuenta: **Agregar cuenta.bat**")
-
-    if st.button("🔄 Actualizar bandeja"):
-
-        st.rerun()
-
-
-
-cuenta = next(c for c in cuentas if c["id"] == cuenta_id)
-
-gmail = gmail_client(cuenta_id)
-
-
-
-if "respuesta_ia" not in st.session_state:
-
-    st.session_state.respuesta_ia = ""
-
-
-
-if st.session_state.get("cuenta_id_prev") != cuenta_id:
-
-    st.session_state.respuesta_ia = ""
-
-    st.session_state.correo_id_prev = None
-
-
-
-messages = obtener_correos_no_leidos(gmail, limite=10, attachments="reference")
-
-
-
-if not messages:
-
-    st.info(f"No hay correos sin leer en **{etiqueta_cuenta(cuenta)}**.")
-
-    st.stop()
-
-
-
-opciones = {correo.id: etiqueta_correo(correo) for correo in messages}
-
-
-
-correo_id = st.selectbox(
-
-    "Selecciona un correo",
-
-    options=list(opciones.keys()),
-
-    format_func=lambda mid: opciones[mid],
-
-)
-
-
-
-correo = next(m for m in messages if m.id == correo_id)
-
-
-
-if st.session_state.get("correo_id_prev") != correo_id:
-
-    st.session_state.respuesta_ia = ""
-
-    st.session_state.correo_id_prev = correo_id
-
-
-
-st.subheader("📄 Contenido")
-
-
-
-contenido = f"""Remitente:
-
-{correo.sender}
-
-
-
-Asunto:
-
-{correo.subject}
-
-
-
-Mensaje:
-
-{cuerpo_correo(correo)}
-
-"""
-
-
-
-st.text_area("Correo", contenido, height=300, disabled=True)
-
-
-
-if st.button("🤖 Generar respuesta IA"):
-
-    with st.spinner("Generando respuesta..."):
-
+# Botón grande para buscar correos
+if st.button("🔄 BUSCAR NUEVOS CORREOS SIN LEER"):
+    with st.spinner("Buscando correos..."):
         try:
-
-            st.session_state.respuesta_ia = generar_respuesta(contenido)
-
+            st.session_state.correos = obtener_correos_no_leidos(gmail, limite=5)
+            if st.session_state.correos:
+                st.success(f"✅ Se encontraron {len(st.session_state.correos)} correos sin leer")
+            else:
+                st.info("ℹ️ No hay correos sin leer")
         except Exception as e:
+            st.error(f"❌ Error al obtener correos: {e}")
 
-            st.session_state.respuesta_ia = f"ERROR IA: {e}"
+if st.session_state.correos:
+    st.subheader(f"📬 {len(st.session_state.correos)} Correo(s) sin leer")
+    
+    for idx, correo in enumerate(st.session_state.correos):
+        with st.container():
+            # Mostrar información del correo
+            st.markdown(f"<p style='font-size:{tamaño_letra}px;'><strong>De:</strong> {correo.sender}</p>", unsafe_allow_html=True)
+            st.markdown(f"<p style='font-size:{tamaño_letra}px;'><strong>Asunto:</strong> {correo.subject}</p>", unsafe_allow_html=True)
+            st.markdown(f"<p style='font-size:{tamaño_letra}px;'><strong>Mensaje:</strong> {correo.snippet}</p>", unsafe_allow_html=True)
+            
+            clave_respuesta = f"resp_{idx}"
+            clave_ia = f"ia_generada_{idx}"
+            
+            # Inicializar claves de sesión si no existen
+            if clave_respuesta not in st.session_state:
+                st.session_state[clave_respuesta] = ""
+            if clave_ia not in st.session_state:
+                st.session_state[clave_ia] = False
+            
+            # Botón para generar respuesta con IA
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                if st.button(f"🤖 BORRADOR AUTOMÁTICO CON IA", key=f"btn_ia_{idx}"):
+                    with st.spinner("La IA está redactando una respuesta..."):
+                        try:
+                            instruccion = f"""Escribe una respuesta amable, profesional y concisa para este correo:
 
+De: {correo.sender}
+Asunto: {correo.subject}
+Mensaje: {correo.snippet}
 
-
-if st.session_state.respuesta_ia:
-
-    st.subheader("✍️ Respuesta IA")
-
-
-
-    respuesta_editada = st.text_area(
-
-        "Editar respuesta",
-
-        value=st.session_state.respuesta_ia,
-
-        height=250,
-
-        key="respuesta_editada",
-
-    )
-
-
-
-    if st.button("📨 Enviar respuesta"):
-
-        try:
-
-            correo.reply(sender="me", msg_html=respuesta_editada)
-
-            st.success("Respuesta enviada")
-
-            st.session_state.respuesta_ia = ""
-
-        except Exception as e:
-
-            st.error(f"Error enviando: {e}")
-
-
+Responde en español de manera profesional."""
+                            
+                            borrador = llamar_ollama(instruccion, num_predict=500)
+                            st.session_state[clave_respuesta] = borrador
+                            st.session_state[clave_ia] = True
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"❌ Error generando respuesta: {e}")
+            
+            # Mostrar área de texto para editar la respuesta
+            respuesta_final = st.text_area(
+                "Puedes modificar la respuesta aquí antes de enviarla:", 
+                value=st.session_state[clave_respuesta], 
+                key=f"text_{idx}",
+                height=200
+            )
+            
+            # Actualizar el estado cuando el usuario edita
+            st.session_state[clave_respuesta] = respuesta_final
+            
+            # Botón para enviar la respuesta
+            with col2:
+                if st.button(f"🚀 ENVIAR ESTA RESPUESTA", key=f"btn_envio_{idx}"):
+                    if not respuesta_final.strip():
+                        st.warning("⚠️ El texto de la respuesta está vacío. Escribe algo antes de enviar.")
+                    else:
+                        with st.spinner("Enviando correo..."):
+                            exito = enviar_respuesta_texto_plano(correo, respuesta_final)
+                            if exito:
+                                st.success("🎉 ¡Correo enviado con éxito!")
+                                st.session_state[clave_respuesta] = ""
+                                st.session_state[clave_ia] = False
+                                st.balloons()
+                            else:
+                                st.error("❌ No se pudo enviar el correo. Intenta de nuevo.")
+            
+            st.write("---")
+else:
+    st.info("ℹ️ No hay correos nuevos sin leer. Presiona el botón 'BUSCAR NUEVOS CORREOS SIN LEER' para actualizar la bandeja.")

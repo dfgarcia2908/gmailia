@@ -1,5 +1,6 @@
 """Añade una cuenta Gmail nueva (abre el navegador para autorizar)."""
 
+import os
 import sys
 
 from simplegmail import Gmail
@@ -11,7 +12,7 @@ from cuentas import agregar_cuenta, cuenta_existe, creds_file, migrar_cuentas, v
 def main():
     migrar_cuentas()
 
-    if not __import__("os").path.isfile(CLIENT_SECRET_FILE):
+    if not os.path.isfile(CLIENT_SECRET_FILE):
         print(f"Falta {CLIENT_SECRET_FILE}")
         print("Descárgalo desde Google Cloud Console (credenciales OAuth).")
         sys.exit(1)
@@ -26,7 +27,7 @@ def main():
 
     nombre = input("Nombre para mostrar (ej: Trabajo): ").strip() or cuenta_id
 
-    if __import__("os").path.isfile(creds_file(cuenta_id)):
+    if os.path.isfile(creds_file(cuenta_id)):
         print(f"Ya existe token en {creds_file(cuenta_id)}")
         resp = input("¿Sobrescribir? (s/N): ").strip().lower()
         if resp != "s":
